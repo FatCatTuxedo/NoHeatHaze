@@ -1,0 +1,27 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Build GTA:SA NoHeatHaze.asi (x86)",
+            "type": "shell",
+            "command": "g++",
+            "args": [
+                "-m32",
+                "-O2",
+                "-shared",
+                "-static",
+                "-static-libgcc",
+                "-static-libstdc++",
+                "-s",
+                "${workspaceFolder}/main.cpp",
+                "-o",
+                "${workspaceFolder}/build/NoHeatHaze.asi"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": ["$gcc"]
+        }
+    ]
+}
