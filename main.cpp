@@ -1,10 +1,11 @@
 #include <windows.h>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <string>
 #include <thread>
 #include <chrono>
 
-// SA-MP CChat::AddEntry signature (thiscall on x86)
 using AddEntryFn = void(__thiscall*)(void* pChat, int nType, const char* szText, const char* szPrefix, uint32_t textColor, uint32_t prefixColor);
 
 struct SampOffsets
@@ -13,7 +14,9 @@ struct SampOffsets
     uintptr_t addEntryOffset;
 };
 
-// Detect SA-MP version via PE entry point RVA and return matching CChat offsets
+static std::string g_statusMsg;
+static bool g_patchSuccess = false;
+
 bool GetSampOffsets(uintptr_t sampBase, SampOffsets& out)
 {
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(sampBase);
@@ -48,21 +51,50 @@ bool GetSampOffsets(uintptr_t sampBase, SampOffsets& out)
 
 void PatchHeatHaze()
 {
-    // Verify GTA:SA 1.0 US / Hoodlum entry point signature
-    if (*reinterpret_cast<uint16_t*>(0x82457C) != 0x94BF)
-        return;
+    constexpr uintptr_t sigAddr = 0x82457C;
+    constexpr uintptr_t heatHazeFnAddr = 0x701780; // CPostEffects::HeatHazeFX
+    char buf[160]{};
 
-    // Address of 'call CPostEffects::HeatHazeFX' inside CPostEffects::Render
-    constexpr uintptr_t heatHazeCallAddr = 0x704E8A;
-    constexpr size_t patchSize = 5;
-
-    DWORD oldProtect = 0;
-    if (VirtualProtect(reinterpret_cast<void*>(heatHazeCallAddr), patchSize, PAGE_EXECUTE_READWRITE, &oldProtect))
+    uint16_t sig = *reinterpret_cast<uint16_t*>(sigAddr);
+    if (sig != 0x94BF)
     {
-        std::memset(reinterpret_cast<void*>(heatHazeCallAddr), 0x90, patchSize);
-        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(heatHazeCallAddr), patchSize);
-        VirtualProtect(reinterpret_cast<void*>(heatHazeCallAddr), patchSize, oldProtect, &oldProtect);
+        std::snprintf(buf, sizeof(buf),
+            "{FF4444}[NoHeatHaze] {FFFFFF}Failed: unsupported gta_sa.exe (0x82457C = 0x%04X, expected 0x94BF).",
+            sig);
+        g_statusMsg = buf;
+        return;
     }
+
+    uint8_t origByte = *reinterpret_cast<uint8_t*>(heatHazeFnAddr);
+    DWORD oldProtect = 0;
+    if (!VirtualProtect(reinterpret_cast<void*>(heatHazeFnAddr), 1, PAGE_EXECUTE_READWRITE, &oldProtect))
+    {
+        std::snprintf(buf, sizeof(buf),
+            "{FF4444}[NoHeatHaze] {FFFFFF}Failed: VirtualProtect error %lu at 0x%08X.",
+            GetLastError(), static_cast<unsigned int>(heatHazeFnAddr));
+        g_statusMsg = buf;
+        return;
+    }
+
+    *reinterpret_cast<uint8_t*>(heatHazeFnAddr) = 0xC3; // RET
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(heatHazeFnAddr), 1);
+    VirtualProtect(reinterpret_cast<void*>(heatHazeFnAddr), 1, oldProtect, &oldProtect);
+
+    uint8_t newByte = *reinterpret_cast<uint8_t*>(heatHazeFnAddr);
+    if (newByte != 0xC3)
+    {
+        std::snprintf(buf, sizeof(buf),
+            "{FF4444}[NoHeatHaze] {FFFFFF}Failed: byte verify mismatch at 0x%08X (got 0x%02X).",
+            static_cast<unsigned int>(heatHazeFnAddr), newByte);
+        g_statusMsg = buf;
+        return;
+    }
+
+    g_patchSuccess = true;
+    std::snprintf(buf, sizeof(buf),
+        "{33AA33}[NoHeatHaze] {FFFFFF}Heat haze disabled (0x%08X: 0x%02X -> 0xC3).",
+        static_cast<unsigned int>(heatHazeFnAddr), origByte);
+    g_statusMsg = buf;
 }
 
 void WaitForSampAndNotify()
@@ -78,28 +110,16 @@ void WaitForSampAndNotify()
     if (!GetSampOffsets(sampBase, offsets))
         return;
 
-    // Wait until SA-MP allocates and initializes the global CChat instance
     void* pChat = nullptr;
     while (!(pChat = *reinterpret_cast<void**>(sampBase + offsets.chatPtrOffset)))
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
     }
 
-    // Brief pause to ensure CChat fonts and buffers finish initializing
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
     auto addEntry = reinterpret_cast<AddEntryFn>(sampBase + offsets.addEntryOffset);
-
-    // nType = 8 (client debug/info line without timestamp prefix), color format is 0xAARRGGBB
-    // Supports inline SA-MP {RRGGBB} color tags
-    addEntry(
-        pChat,
-        8,
-        "{33AA33}[NoHeatHaze] {FFFFFF}Heat haze disabled.",
-        nullptr,
-        0xFFFFFFFF,
-        0x00000000
-    );
+    addEntry(pChat, 8, g_statusMsg.c_str(), nullptr, 0xFFFFFFFF, 0x00000000);
 }
 
 extern "C" BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserved)
